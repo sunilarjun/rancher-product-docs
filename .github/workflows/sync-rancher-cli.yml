@@ -46,7 +46,7 @@ jobs:
           DOC_FILES: |
             versions/v2.16/modules/en/pages/rancher-admin/cli/rancher-cli.adoc
         run: |
-          bash .scripts/sync_rancher_cli_commands.sh
+          bash scripts/sync_rancher_cli_commands.sh
 
       - name: Create or update Pull Request
         if: steps.sync.outputs.updated == 'true'
