@@ -102,7 +102,7 @@ while IFS= read -r DOC_PATH; do
     }
   ' "$DOC_PATH"
 
-  # 4. Convert COMMANDS.md into AsciiDoc
+  # 4. Convert COMMANDS.md command tables into AsciiDoc (ignoring prose-only sections)
   NEW_COMMANDS_ADOC="${TMP_DIR}/new_commands.adoc"
   NEW_TAG="$NEW_TAG" NOTES_DIR="$NOTES_DIR" perl -0777 -ne '
     use strict;
@@ -162,7 +162,6 @@ while IFS= read -r DOC_PATH; do
 
     my @lines = split /\r?\n/, $_;
     my $i = 0;
-    my $in_body = 0;
 
     while ($i < scalar(@lines)) {
       my $line = $lines[$i];
@@ -174,16 +173,18 @@ while IFS= read -r DOC_PATH; do
       }
 
       if ($line =~ /^#{2,3}\s+(.+)$/) {
-        $in_body = 1;
         my $heading = $1;
         $heading =~ s/^\s+|\s+$//g;
         my $anchor = slugify($heading);
         my $is_prime_section = (lc($heading) eq "oidc client") ? 1 : 0;
 
-        push @out, q{ifeval::["{build-type}" != "community"]} if $is_prime_section;
-        push @out, $anchor;
-        push @out, "=== $heading";
-        push @out, "";
+        my @sec_out = ();
+        my $has_table = 0;
+
+        push @sec_out, q{ifeval::["{build-type}" != "community"]} if $is_prime_section;
+        push @sec_out, $anchor;
+        push @sec_out, "=== $heading";
+        push @sec_out, "";
 
         my $note_file = "$notes_dir/$heading.note";
         if (-f $note_file) {
@@ -192,28 +193,25 @@ while IFS= read -r DOC_PATH; do
           my $note_content = <$nf>;
           close $nf;
           $note_content =~ s/\s+$//;
-          push @out, $note_content;
-          push @out, "";
+          push @sec_out, $note_content;
+          push @sec_out, "";
         }
 
         $i++;
         while ($i < scalar(@lines) && $lines[$i] !~ /^\s*#{1,3}\s+/) {
           my $row = $lines[$i];
           $row =~ s/^\s+|\s+$//g;
-          if ($row eq "") {
-            $i++;
-            next;
-          }
 
-          # Markdown table
+          # Parse Markdown tables only; ignore non-table prose and HTML comments
           if ($row =~ /^\|/ && ($i + 1) < scalar(@lines) && $lines[$i + 1] =~ /^\s*\|[\s:-]+\|/) {
-            push @out, q{[cols="1,2",options="header"]};
-            push @out, "|===";
+            $has_table = 1;
+            push @sec_out, q{[cols="1,2",options="header"]};
+            push @sec_out, "|===";
             my $hdr = $row;
             $hdr =~ s/^\||\|$//g;
             my @hcols = map { s/^\s+|\s+$//gr } split /\|/, $hdr, 2;
-            push @out, "| $hcols[0] | $hcols[1]";
-            push @out, "";
+            push @sec_out, "| $hcols[0] | $hcols[1]";
+            push @sec_out, "";
             $i += 2;
 
             while ($i < scalar(@lines) && $lines[$i] =~ /^\s*\|/) {
@@ -225,28 +223,29 @@ while IFS= read -r DOC_PATH; do
                 my $desc_adoc = md_to_adoc($desc_raw, 1);
                 my $wrap = (!$is_prime_section && is_prime_entry($cmd_raw, $desc_raw)) ? 1 : 0;
 
-                push @out, q{ifeval::["{build-type}" != "community"]} if $wrap;
-                push @out, "| $cmd_adoc";
-                push @out, "| $desc_adoc";
-                push @out, "endif::[]" if $wrap;
-                push @out, "";
+                push @sec_out, q{ifeval::["{build-type}" != "community"]} if $wrap;
+                push @sec_out, "| $cmd_adoc";
+                push @sec_out, "| $desc_adoc";
+                push @sec_out, "endif::[]" if $wrap;
+                push @sec_out, "";
               }
               $i++;
             }
 
-            push @out, "|===";
-            push @out, "";
+            push @sec_out, "|===";
+            push @sec_out, "";
             next;
           }
 
-          push @out, md_to_adoc($row, 0);
-          push @out, "";
           $i++;
         }
 
-        if ($is_prime_section) {
-          push @out, "endif::[]";
-          push @out, "";
+        if ($has_table) {
+          if ($is_prime_section) {
+            push @sec_out, "endif::[]";
+            push @sec_out, "";
+          }
+          push @out, @sec_out;
         }
         next;
       }
