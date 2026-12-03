@@ -120,11 +120,30 @@ while IFS= read -r DOC_PATH; do
       return "[#_$h]";
     }
 
+    sub convert_md_link {
+      my ($label, $target, $tag) = @_;
+      # Absolute URLs -> url[label]
+      if ($target =~ m{^(?:https?|mailto):}) {
+        return "${target}[${label}]";
+      }
+      # Same-page anchor links -> <<_anchor,label>>
+      if ($target =~ m{^#(.+)$}) {
+        my $anchor = lc($1);
+        $anchor =~ s/[^a-z0-9]+/_/g;
+        $anchor =~ s/^_+|_+$//g;
+        return "<<_${anchor},${label}>>";
+      }
+      # Relative repo file links (e.g., REFERENCE.md#cluster-provisioning) -> GitHub release blob URL
+      $target =~ s{^\./+}{};
+      $target =~ s{^/+}{};
+      return "https://github.com/rancher/rancher-cli/blob/${tag}/${target}[${label}]";
+    }
+
     sub md_to_adoc {
       my ($txt, $in_table) = @_;
       $txt =~ s/^\s+|\s+$//g;
-      # [label](url) -> url[label]
-      $txt =~ s{\[([^\]]+)\]\((https?://[^)]+)\)}{$2\[$1\]}g;
+      # Convert Markdown links (both absolute and relative) -> AsciiDoc syntax
+      $txt =~ s{\[([^\]]+)\]\(([^)]+)\)}{convert_md_link($1, $2, $tag)}ge;
       # **bold** -> *bold*
       $txt =~ s{\*\*([^*]+)\*\*}{\*$1\*}g;
       # Escape unescaped pipes inside table cells
