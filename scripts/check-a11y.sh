@@ -1,7 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Auto-detect Antora output directory if BUILD_DIR doesn't exist
+if [ ! -d "${BUILD_DIR:-build/site}" ]; then
+  for candidate_dir in build/site build/docs public _site; do
+    if [ -d "$candidate_dir" ]; then
+      BUILD_DIR="$candidate_dir"
+      break
+    fi
+  done
+fi
 BUILD_DIR="${BUILD_DIR:-build/site}"
+
 REPORT_FILE="a11y-report.md"
 CHROME_CFG=$(mktemp /tmp/pa11y-chrome.XXXXXX.json)
 trap 'rm -f "$CHROME_CFG"' EXIT
@@ -24,44 +34,40 @@ if [ ${#CHANGED_ADOCS[@]} -eq 0 ]; then
   exit 0
 fi
 
-# 2. Dynamically map .adoc files (and partials/symlinks) to compiled HTML
-# Track HTML path -> source .adoc path so we can pinpoint .adoc line numbers later
+# 2. Match modified .adoc pages directly to compiled .html files in $BUILD_DIR
 declare -A HTML_TO_ADOC=()
 
 resolve_antora_html() {
   local adoc_path="$1"
   local orig_adoc="$2"
 
-  # Walk up to find the nearest antora.yml to read component name & version
-  local dir
-  dir=$(dirname "$adoc_path")
-  local antora_yml=""
-  while [ "$dir" != "." ] && [ "$dir" != "/" ]; do
-    if [ -f "$dir/antora.yml" ]; then
-      antora_yml="$dir/antora.yml"
-      break
-    fi
-    dir=$(dirname "$dir")
-  done
-
-  if [ -n "$antora_yml" ] && [[ "$adoc_path" =~ /modules/([^/]+)/pages/(.+)\.adoc$ ]]; then
+  # Extract module + page slug: e.g. versions/v2.16/modules/en/pages/foo/bar.adoc -> en/foo/bar.html
+  if [[ "$adoc_path" =~ /modules/([^/]+)/pages/(.+)\.adoc$ ]]; then
     local module="${BASH_REMATCH[1]}"
     local slug="${BASH_REMATCH[2]}"
-    local comp_name comp_ver
-    comp_name=$(awk -F': *' '/^name:/{gsub(/["'\'']/, "", $2); print $2}' "$antora_yml")
-    comp_ver=$(awk -F': *' '/^version:/{gsub(/["'\'']/, "", $2); print $2}' "$antora_yml")
+    local ver_hint=""
+    if [[ "$adoc_path" =~ versions/([^/]+)/ ]]; then
+      ver_hint="${BASH_REMATCH[1]}"
+    fi
 
-    # Antora omits component dir when name is ROOT, and module dir when module is ROOT
-    local url_parts=("$BUILD_DIR")
-    [ -n "$comp_name" ] && [ "$comp_name" != "ROOT" ] && url_parts+=("$comp_name")
-    [ -n "$comp_ver" ] && [ "$comp_ver" != "master" ] && [ "$comp_ver" != "~" ] && url_parts+=("$comp_ver")
-    [ "$module" != "ROOT" ] && url_parts+=("$module")
-    url_parts+=("${slug}.html")
+    local suffix
+    if [ "$module" = "ROOT" ]; then
+      suffix="${slug}.html"
+    else
+      suffix="${module}/${slug}.html"
+    fi
 
-    local candidate
-    candidate=$(IFS=/; echo "${url_parts[*]}")
-    if [ -f "$candidate" ]; then
-      HTML_TO_ADOC["$candidate"]="$orig_adoc"
+    # Prefer matching version path if present, otherwise match any compiled version (e.g., 'latest')
+    local matched_html=""
+    if [ -n "$ver_hint" ]; then
+      matched_html=$(find "$BUILD_DIR" -type f -path "*/${ver_hint}/*/${suffix}" -o -path "*/${ver_hint}/${suffix}" 2>/dev/null | head -n 1 || true)
+    fi
+    if [ -z "$matched_html" ]; then
+      matched_html=$(find "$BUILD_DIR" -type f -path "*/${suffix}" 2>/dev/null | head -n 1 || true)
+    fi
+
+    if [ -n "$matched_html" ] && [ -f "$matched_html" ]; then
+      HTML_TO_ADOC["$matched_html"]="$orig_adoc"
     fi
   fi
 }
@@ -69,7 +75,7 @@ resolve_antora_html() {
 for adoc in "${CHANGED_ADOCS[@]}"; do
   resolve_antora_html "$adoc" "$adoc"
 
-  # If this is a partial, find parent pages that include:: it
+  # Trace partials included in parent pages
   if [[ "$adoc" =~ /partials/(.+\.adoc)$ ]]; then
     partial_name="${BASH_REMATCH[1]}"
     while IFS= read -r parent_page; do
@@ -77,7 +83,7 @@ for adoc in "${CHANGED_ADOCS[@]}"; do
     done < <(grep -rl "include::.*${partial_name}" docs versions community-docs 2>/dev/null || true)
   fi
 
-  # Also check symlinks pointing to this file
+  # Trace symlinks pointing to this file
   abs_target=$(realpath "$adoc" 2>/dev/null || true)
   if [ -n "$abs_target" ]; then
     while IFS= read -r symlink; do
@@ -91,8 +97,10 @@ done
 if [ ${#HTML_TO_ADOC[@]} -eq 0 ]; then
   {
     echo "### Accessibility Check"
-    echo "Modified AsciiDoc files did not map to rendered HTML pages:"
+    echo "Modified AsciiDoc files did not map to rendered HTML pages in \`${BUILD_DIR}\`:"
     for f in "${CHANGED_ADOCS[@]}"; do echo "- \`$f\`"; done
+    echo ""
+    echo "> **Tip:** Verify that the version folder in the file path is enabled in \`playbook-product-local.yml\`."
   } > "$REPORT_FILE"
   exit 0
 fi
@@ -105,18 +113,14 @@ find_adoc_location() {
   local search_term=""
 
   if [[ "$code" =~ \.H37$ ]] || [[ "$code" =~ \.H67$ ]]; then
-    # Extract image filename from <img src="_images/foo.png" ...>
     if [[ "$html_ctx" =~ src=\"([^\"]+)\" ]]; then
       search_term=$(basename "${BASH_REMATCH[1]}")
     fi
   elif [[ "$code" =~ \.(G141|H42)$ ]]; then
-    # Strip HTML tags to get heading text (e.g., <h4 id="...">My Heading</h4> -> My Heading)
     search_term=$(echo "$html_ctx" | sed -E 's/<[^>]+>//g' | xargs)
   elif [[ "$code" =~ \.(H30|H33|G91|F84)$ ]]; then
-    # Extract link text or href
     search_term=$(echo "$html_ctx" | sed -E 's/<[^>]+>//g' | xargs)
   elif [[ "$code" =~ \.(H51|H39|H63)$ ]]; then
-    # Tables start with |=== in AsciiDoc
     search_term="|==="
   fi
 
@@ -157,7 +161,6 @@ for html_path in "${!HTML_TO_ADOC[@]}"; do
       badge="Suggestion"
       [ "$issue_type" = "error" ] && badge="Error"
 
-      # Locate exact .adoc line number and original line text
       loc=$(find_adoc_location "$adoc_file" "$code" "$ctx")
       line_num="${loc%%:*}"
       orig_line="${loc#*:}"
@@ -167,7 +170,6 @@ for html_path in "${!HTML_TO_ADOC[@]}"; do
         location_label="\`${adoc_file}\` (**line ${line_num}**)"
       fi
 
-      # Build tailored explanation + concrete AsciiDoc before/after example
       summary="$msg"
       example_block=""
 
@@ -193,7 +195,6 @@ for html_path in "${!HTML_TO_ADOC[@]}"; do
 
       BODY+="- **[${badge}]** ${summary} (${location_label})"$'\n'
       if [ -n "$example_block" ]; then
-        # Indent fenced code blocks under the list item
         indented=$(echo "$example_block" | sed 's/^/  /')
         BODY+="${indented}"$'\n\n'
       else
