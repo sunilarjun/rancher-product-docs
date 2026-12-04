@@ -4,8 +4,8 @@ on:
   pull_request:
     paths:
       - '**/*.adoc'
-      - 'scripts/a11y-check.sh'
-      - '.github/workflows/docs-a11y.yml'
+      - 'scripts/check-a11y.sh'
+      - '.github/workflows/check-a11y.yml'
 
 permissions:
   contents: read
@@ -40,7 +40,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BUILD_DIR: build/site
-        run: ./scripts/a11y-check.sh
+        run: ./scripts/check-a11y.sh
 
       - name: Publish Step Summary
         run: cat a11y-report.md >> $GITHUB_STEP_SUMMARY
