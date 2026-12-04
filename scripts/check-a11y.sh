@@ -2,15 +2,15 @@
 set -euo pipefail
 
 # Auto-detect Antora output directory if BUILD_DIR doesn't exist
-if [ ! -d "${BUILD_DIR:-build/site}" ]; then
-  for candidate_dir in build/site build/docs public _site; do
+if [ ! -d "${BUILD_DIR:-build/site-product-local}" ]; then
+  for candidate_dir in build/site-product-local build/docs public _site; do
     if [ -d "$candidate_dir" ]; then
       BUILD_DIR="$candidate_dir"
       break
     fi
   done
 fi
-BUILD_DIR="${BUILD_DIR:-build/site}"
+BUILD_DIR="${BUILD_DIR:-build/site-product-local}"
 
 REPORT_FILE="a11y-report.md"
 CHROME_CFG=$(mktemp /tmp/pa11y-chrome.XXXXXX.json)
