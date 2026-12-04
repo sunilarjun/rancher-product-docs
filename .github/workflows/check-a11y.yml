@@ -40,7 +40,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BUILD_DIR: build/site
-        run: ./scripts/check-a11y.sh
+        run: bash scripts/check-a11y.sh
 
       - name: Publish Step Summary
         run: cat a11y-report.md >> $GITHUB_STEP_SUMMARY
