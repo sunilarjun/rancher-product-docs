@@ -240,6 +240,9 @@ while IFS= read -r DOC_PATH; do
               if (defined $cmd_raw && defined $desc_raw) {
                 my $cmd_adoc = md_to_adoc($cmd_raw, 1);
                 my $desc_adoc = md_to_adoc($desc_raw, 1);
+                if ($desc_adoc ne "" && $desc_adoc !~ /[.!?]$/) {
+                  $desc_adoc .= ".";
+                }
                 my $wrap = (!$is_prime_section && is_prime_entry($cmd_raw, $desc_raw)) ? 1 : 0;
 
                 push @sec_out, q{ifeval::["{build-type}" != "community"]} if $wrap;
