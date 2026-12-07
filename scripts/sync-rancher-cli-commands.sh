@@ -153,6 +153,32 @@ while IFS= read -r DOC_PATH; do
       return $txt;
     }
 
+    sub capitalize_products {
+      my ($txt) = @_;
+      my %products = (
+        elemental     => "Elemental",
+        fleet         => "Fleet",
+        harvester     => "Harvester",
+        rancher       => "Rancher",
+        rke2          => "RKE2",
+        k3s           => "K3s",
+        longhorn      => "Longhorn",
+        kubewarden    => "Kubewarden",
+        neuvector     => "NeuVector",
+        turtles       => "Turtles",
+        observability => "Observability",
+      );
+      my $pattern = join("|", keys %products);
+
+      # Split on inline code (`...`) and AsciiDoc URL macros (https://...[...]) so only prose is modified
+      my @parts = split /(`[^`]+`|https?:\/\/[^\s\[]+\[[^\]]*\])/, $txt;
+      for my $part (@parts) {
+        next if !defined $part || $part =~ /^`/ || $part =~ /^https?:\/\//;
+        $part =~ s/\b($pattern)\b/$products{lc($1)}/gi;
+      }
+      return join("", @parts);
+    }
+
     sub is_prime_entry {
       my ($cmd, $desc) = @_;
       my $clean = lc($cmd);
@@ -239,7 +265,7 @@ while IFS= read -r DOC_PATH; do
               my ($cmd_raw, $desc_raw) = split /(?<!\\)\|/, $r, 2;
               if (defined $cmd_raw && defined $desc_raw) {
                 my $cmd_adoc = md_to_adoc($cmd_raw, 1);
-                my $desc_adoc = md_to_adoc($desc_raw, 1);
+                my $desc_adoc = capitalize_products(md_to_adoc($desc_raw, 1));
                 if ($desc_adoc ne "" && $desc_adoc !~ /[.!?]$/) {
                   $desc_adoc .= ".";
                 }
