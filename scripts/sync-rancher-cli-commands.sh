@@ -70,7 +70,7 @@ while IFS= read -r DOC_PATH; do
     continue
   fi
 
-  # 3. Extract existing [NOTE] blocks per subsection from current Commands section
+  # 3. Extract existing AsciiDoc admonition blocks per subsection from current Commands section
   NOTES_DIR="${TMP_DIR}/notes"
   mkdir -p "$NOTES_DIR"
   awk -v notes_dir="$NOTES_DIR" '
@@ -82,27 +82,27 @@ while IFS= read -r DOC_PATH; do
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", heading)
       next
     }
-    /^\[NOTE\]$/ && heading != "" {
-      in_note = 1
-      note_buf = $0 "\n"
+    ($0 == "[NOTE]" || $0 == "[TIP]" || $0 == "[IMPORTANT]" || $0 == "[CAUTION]" || $0 == "[WARNING]") && heading != "" {
+      in_admon = 1
+      admon_buf = $0 "\n"
       delim_count = 0
       next
     }
-    in_note {
-      note_buf = note_buf $0 "\n"
+    in_admon {
+      admon_buf = admon_buf $0 "\n"
       if ($0 == "====") {
         delim_count++
         if (delim_count == 2) {
-          in_note = 0
-          file = notes_dir "/" heading ".note"
-          printf "%s", note_buf > file
+          in_admon = 0
+          file = notes_dir "/" heading ".admonitions"
+          printf "%s\n", admon_buf >> file
           close(file)
         }
       }
     }
   ' "$DOC_PATH"
 
-  # 4. Convert COMMANDS.md command tables into AsciiDoc (ignoring prose-only sections)
+  # 4. Convert COMMANDS.md command tables and admonitions into AsciiDoc (ignoring prose-only sections)
   NEW_COMMANDS_ADOC="${TMP_DIR}/new_commands.adoc"
   NEW_TAG="$NEW_TAG" NOTES_DIR="$NOTES_DIR" perl -0777 -ne '
     use strict;
@@ -223,40 +223,72 @@ while IFS= read -r DOC_PATH; do
         my $anchor = slugify($heading);
         my $is_prime_section = (lc($heading) eq "oidc client") ? 1 : 0;
 
-        my @sec_out = ();
+        my @header_out = ();
+        my @body_out = ();
         my $has_table = 0;
+        my $has_md_admonition = 0;
 
-        push @sec_out, q{ifeval::["{build-type}" != "community"]} if $is_prime_section;
-        push @sec_out, $anchor;
-        push @sec_out, "=== $heading";
-        push @sec_out, "";
-
-        my $note_file = "$notes_dir/$heading.note";
-        if (-f $note_file) {
-          open my $nf, "<:utf8", $note_file;
-          local $/;
-          my $note_content = <$nf>;
-          close $nf;
-          $note_content =~ s/\s+$//;
-          push @sec_out, $note_content;
-          push @sec_out, "";
-        }
+        push @header_out, q{ifeval::["{build-type}" != "community"]} if $is_prime_section;
+        push @header_out, $anchor;
+        push @header_out, "=== $heading";
+        push @header_out, "";
 
         $i++;
         while ($i < scalar(@lines) && $lines[$i] !~ /^\s*#{1,3}\s+/) {
           my $row = $lines[$i];
           $row =~ s/^\s+|\s+$//g;
 
-          # Parse Markdown tables only; ignore non-table prose and HTML comments
+          # Parse Markdown admonitions (> [!NOTE|TIP|IMPORTANT|CAUTION|WARNING] or > **Note:** etc.)
+          my ($admon_type, $first_text);
+          if ($row =~ /^>\s*\[!(NOTE|TIP|IMPORTANT|CAUTION|WARNING)\]\s*(.*)$/i) {
+            $admon_type = uc($1);
+            $first_text = $2;
+          } elsif ($row =~ /^>\s*\*{1,2}(Note|Tip|Important|Caution|Warning)\*{1,2}:?\s*(.*)$/i) {
+            $admon_type = uc($1);
+            $first_text = $2;
+          }
+
+          if (defined $admon_type) {
+            my @admon_lines = ();
+            if (defined $first_text && $first_text ne "") {
+              push @admon_lines, capitalize_products(md_to_adoc($first_text, 0));
+            }
+            $i++;
+            while ($i < scalar(@lines) && $lines[$i] =~ /^\s*>/) {
+              my $bline = $lines[$i];
+              $bline =~ s/^\s*>\s?//;
+              $bline =~ s/\s+$//;
+              if ($bline eq "") {
+                push @admon_lines, "";
+              } else {
+                push @admon_lines, capitalize_products(md_to_adoc($bline, 0));
+              }
+              $i++;
+            }
+            shift @admon_lines while @admon_lines && $admon_lines[0] eq "";
+            pop @admon_lines while @admon_lines && $admon_lines[-1] eq "";
+
+            if (@admon_lines) {
+              $has_md_admonition = 1;
+              push @body_out, "[$admon_type]";
+              push @body_out, "====";
+              push @body_out, @admon_lines;
+              push @body_out, "====";
+              push @body_out, "";
+            }
+            next;
+          }
+
+          # Parse Markdown tables; ignore non-table prose and HTML comments
           if ($row =~ /^\|/ && ($i + 1) < scalar(@lines) && $lines[$i + 1] =~ /^\s*\|[\s:-]+\|/) {
             $has_table = 1;
-            push @sec_out, q{[cols="1,2",options="header"]};
-            push @sec_out, "|===";
+            push @body_out, q{[cols="1,2",options="header"]};
+            push @body_out, "|===";
             my $hdr = $row;
             $hdr =~ s/^\||\|$//g;
             my @hcols = map { s/^\s+|\s+$//gr } split /\|/, $hdr, 2;
-            push @sec_out, "| $hcols[0] | $hcols[1]";
-            push @sec_out, "";
+            push @body_out, "| $hcols[0] | $hcols[1]";
+            push @body_out, "";
             $i += 2;
 
             while ($i < scalar(@lines) && $lines[$i] =~ /^\s*\|/) {
@@ -271,17 +303,17 @@ while IFS= read -r DOC_PATH; do
                 }
                 my $wrap = (!$is_prime_section && is_prime_entry($cmd_raw, $desc_raw)) ? 1 : 0;
 
-                push @sec_out, q{ifeval::["{build-type}" != "community"]} if $wrap;
-                push @sec_out, "| $cmd_adoc";
-                push @sec_out, "| $desc_adoc";
-                push @sec_out, "endif::[]" if $wrap;
-                push @sec_out, "";
+                push @body_out, q{ifeval::["{build-type}" != "community"]} if $wrap;
+                push @body_out, "| $cmd_adoc";
+                push @body_out, "| $desc_adoc";
+                push @body_out, "endif::[]" if $wrap;
+                push @body_out, "";
               }
               $i++;
             }
 
-            push @sec_out, "|===";
-            push @sec_out, "";
+            push @body_out, "|===";
+            push @body_out, "";
             next;
           }
 
@@ -289,11 +321,24 @@ while IFS= read -r DOC_PATH; do
         }
 
         if ($has_table) {
-          if ($is_prime_section) {
-            push @sec_out, "endif::[]";
-            push @sec_out, "";
+          push @out, @header_out;
+          if (!$has_md_admonition) {
+            my $admon_file = "$notes_dir/$heading.admonitions";
+            if (-f $admon_file) {
+              open my $nf, "<:utf8", $admon_file;
+              local $/;
+              my $admon_content = <$nf>;
+              close $nf;
+              $admon_content =~ s/\s+$//;
+              push @out, $admon_content;
+              push @out, "";
+            }
           }
-          push @out, @sec_out;
+          push @out, @body_out;
+          if ($is_prime_section) {
+            push @out, "endif::[]";
+            push @out, "";
+          }
         }
         next;
       }
