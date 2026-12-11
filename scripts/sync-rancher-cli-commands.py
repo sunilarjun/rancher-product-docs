@@ -114,6 +114,15 @@ def is_prime_entry(cmd_cell: str, desc_cell: str) -> bool:
     return "rancher prime feature" in desc_cell.lower()
 
 
+def clean_inline_code_passthroughs(text: str) -> str:
+    """Strip spurious ++...++ passthrough wrappers Pandoc inserts inside inline code spans."""
+
+    def _clean_span(match: re.Match) -> str:
+        return re.sub(r"\+\+([<>\[\]{}|\\^~*#_]+)\+\+", r"\1", match.group(0))
+
+    return re.sub(r"`[^`]+`", _clean_span, text)
+
+
 def extract_existing_admonitions(commands_section: str) -> dict[str, list[str]]:
     """Preserve existing AsciiDoc admonition blocks per subsection heading."""
     admonitions: dict[str, list[str]] = {}
@@ -221,7 +230,7 @@ def extract_subsection_gfm_elements(section_lines: list[str]) -> tuple[list[str]
 def postprocess_pandoc_table(
     pandoc_table_adoc: str, is_prime_section: bool
 ) -> list[str]:
-    """Apply Rancher Docs table widths, Prime guards, and trailing periods."""
+    """Parse Pandoc's AsciiDoc table rows and apply Rancher Docs formatting and Prime guards."""
     lines = pandoc_table_adoc.strip().splitlines()
     start_idx = next((idx for idx, l in enumerate(lines) if l.strip() == "|==="), None)
     end_idx = next(
@@ -231,34 +240,39 @@ def postprocess_pandoc_table(
     if start_idx is None or end_idx is None or end_idx <= start_idx:
         return lines
 
-    inner = "\n".join(lines[start_idx + 1 : end_idx]).strip()
-    row_blocks = [b.strip() for b in re.split(r"\n\s*\n", inner) if b.strip()]
-    if not row_blocks:
+    rows: list[tuple[str, str]] = []
+    pending_cells: list[str] = []
+
+    for raw_line in lines[start_idx + 1 : end_idx]:
+        stripped = raw_line.strip()
+        if not stripped or not stripped.startswith("|"):
+            continue
+        body = stripped[1:]
+        if re.search(r"(?<!\\)\|", body):
+            col1, col2 = re.split(r"(?<!\\)\|", body, maxsplit=1)
+            rows.append((col1.strip(), col2.strip()))
+            pending_cells.clear()
+        else:
+            pending_cells.append(body.strip())
+            if len(pending_cells) == 2:
+                rows.append((pending_cells[0], pending_cells[1]))
+                pending_cells.clear()
+
+    if not rows:
         return []
 
-    out: list[str] = ['[cols="1,2",options="header"]', "|==="]
+    hdr_col1, hdr_col2 = rows[0]
+    out: list[str] = [
+        '[cols="1,2",options="header"]',
+        "|===",
+        f"| {hdr_col1} | {hdr_col2}",
+        "",
+    ]
 
-    # First block is the header row
-    hdr_parts = [p.strip() for p in re.split(r"(?m)^\|", row_blocks[0]) if p.strip()]
-    if len(hdr_parts) == 1 and "|" in hdr_parts[0]:
-        hdr_parts = [c.strip() for c in hdr_parts[0].split("|", 1)]
-    if len(hdr_parts) >= 2:
-        out.append(f"| {hdr_parts[0]} | {hdr_parts[1]}")
-    else:
-        out.append("| Command | Purpose")
-    out.append("")
+    for cmd_raw, desc_raw in rows[1:]:
+        cmd_adoc = clean_inline_code_passthroughs(cmd_raw)
+        desc_adoc = clean_inline_code_passthroughs(desc_raw)
 
-    for block in row_blocks[1:]:
-        cells = [p.strip() for p in re.split(r"(?m)^\|", block) if p.strip()]
-        if len(cells) == 1:
-            # Handle single-line Pandoc rows: `| cmd | desc`
-            split_single = re.split(r"(?<!\\)\s*\|\s*", cells[0], maxsplit=1)
-            if len(split_single) == 2:
-                cells = [split_single[0].strip(), split_single[1].strip()]
-        if len(cells) < 2:
-            continue
-
-        cmd_adoc, desc_adoc = cells[0], cells[1]
         if desc_adoc and not re.search(r"[.!?]$", desc_adoc):
             desc_adoc += "."
 
@@ -341,7 +355,9 @@ def convert_commands_md_to_adoc(
         if admonitions_gfm:
             for admon_md in admonitions_gfm:
                 prepared_md = rewrite_relative_md_links(admon_md, tag)
-                admon_adoc = run_pandoc_gfm_to_adoc(prepared_md).strip()
+                admon_adoc = clean_inline_code_passthroughs(
+                    run_pandoc_gfm_to_adoc(prepared_md).strip()
+                )
                 out.append(admon_adoc)
                 out.append("")
         elif heading in existing_admonitions:
