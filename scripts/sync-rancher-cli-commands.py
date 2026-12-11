@@ -107,6 +107,12 @@ def slugify_anchor(heading: str) -> str:
     return f"[#_{slug}]"
 
 
+def normalize_heading_key(heading: str) -> str:
+    """Normalize subsection headings for case- and punctuation-insensitive matching."""
+    text = heading.strip().lower().replace("&", "and")
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
 def is_prime_entry(cmd_cell: str, desc_cell: str) -> bool:
     clean_cmd = cmd_cell.strip("` ").lower()
     if any(clean_cmd.startswith(prefix) for prefix in PRIME_COMMAND_PREFIXES):
@@ -127,29 +133,59 @@ def clean_pandoc_adoc_artifacts(text: str, *, in_table: bool) -> str:
 
 
 def extract_existing_admonitions(commands_section: str) -> dict[str, list[str]]:
-    """Preserve existing AsciiDoc admonition blocks per subsection heading."""
+    """Preserve existing AsciiDoc admonition blocks (delimited or paragraph) per subsection."""
     admonitions: dict[str, list[str]] = {}
-    current_heading = ""
+    current_key = ""
     lines = commands_section.splitlines()
     i = 0
     admon_markers = {"[NOTE]", "[TIP]", "[IMPORTANT]", "[CAUTION]", "[WARNING]"}
 
     while i < len(lines):
-        line = lines[i]
-        if line.startswith("=== "):
-            current_heading = line[4:].strip()
-        elif line.strip() in admon_markers and current_heading:
-            block = [line]
-            delim_count = 0
+        stripped = lines[i].strip()
+        if stripped.startswith("=== "):
+            current_key = normalize_heading_key(stripped[4:])
             i += 1
-            while i < len(lines):
-                block.append(lines[i])
-                if lines[i].strip() == "====":
-                    delim_count += 1
-                    if delim_count == 2:
+            continue
+
+        if stripped in admon_markers:
+            has_leading_ifeval = (
+                i > 0 and lines[i - 1].strip().startswith("ifeval::[")
+            )
+            block: list[str] = []
+            if has_leading_ifeval:
+                block.append(lines[i - 1].rstrip())
+            block.append(lines[i].rstrip())
+
+            if i + 1 < len(lines) and lines[i + 1].strip() == "====":
+                block.append(lines[i + 1].rstrip())
+                i += 2
+                while i < len(lines):
+                    block.append(lines[i].rstrip())
+                    if lines[i].strip() == "====":
                         break
+                    i += 1
+            else:
                 i += 1
-            admonitions.setdefault(current_heading, []).append("\n".join(block))
+                while i < len(lines):
+                    nxt = lines[i].strip()
+                    if not nxt or nxt.startswith(
+                        ("===", "|===", "ifeval::", "endif::", "[")
+                    ):
+                        i -= 1
+                        break
+                    block.append(lines[i].rstrip())
+                    i += 1
+
+            if (
+                has_leading_ifeval
+                and i + 1 < len(lines)
+                and lines[i + 1].strip() == "endif::[]"
+            ):
+                i += 1
+                block.append(lines[i].rstrip())
+
+            admonitions.setdefault(current_key, []).append("\n".join(block))
+
         i += 1
 
     return admonitions
@@ -322,6 +358,11 @@ def convert_commands_md_to_adoc(
         "",
     ]
 
+    if "" in existing_admonitions:
+        for preserved in existing_admonitions[""]:
+            out.append(preserved.strip())
+            out.append("")
+
     lines = md_text.splitlines()
     i = 0
 
@@ -355,6 +396,7 @@ def convert_commands_md_to_adoc(
         out.append(f"=== {heading}")
         out.append("")
 
+        norm_key = normalize_heading_key(heading)
         if admonitions_gfm:
             for admon_md in admonitions_gfm:
                 prepared_md = rewrite_relative_md_links(admon_md, tag)
@@ -363,8 +405,8 @@ def convert_commands_md_to_adoc(
                 )
                 out.append(admon_adoc)
                 out.append("")
-        elif heading in existing_admonitions:
-            for preserved in existing_admonitions[heading]:
+        elif norm_key in existing_admonitions:
+            for preserved in existing_admonitions[norm_key]:
                 out.append(preserved.strip())
                 out.append("")
 
