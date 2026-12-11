@@ -58,7 +58,7 @@ jobs:
           DOCS_VERSION: ${{ inputs.docs_version || '' }}
           INCLUDE_PRERELEASES: ${{ inputs.include_prereleases != false && 'true' || 'false' }}
         run: |
-          python3 scripts/sync_rancher_cli_commands.py
+          python3 scripts/sync-rancher-cli-commands.py
 
       - name: Create or update Pull Request
         if: steps.sync.outputs.updated == 'true'
