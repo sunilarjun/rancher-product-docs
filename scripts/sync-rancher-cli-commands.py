@@ -114,13 +114,16 @@ def is_prime_entry(cmd_cell: str, desc_cell: str) -> bool:
     return "rancher prime feature" in desc_cell.lower()
 
 
-def clean_inline_code_passthroughs(text: str) -> str:
-    """Strip spurious ++...++ passthrough wrappers Pandoc inserts inside inline code spans."""
+def clean_pandoc_adoc_artifacts(text: str, *, in_table: bool) -> str:
+    """Normalize Pandoc AsciiDoc escapes back to literal +, \\| (in tables), and clean inline code."""
 
     def _clean_span(match: re.Match) -> str:
         return re.sub(r"\+\+([<>\[\]{}|\\^~*#_]+)\+\+", r"\1", match.group(0))
 
-    return re.sub(r"`[^`]+`", _clean_span, text)
+    cleaned = re.sub(r"`[^`]+`", _clean_span, text)
+    cleaned = cleaned.replace("{plus}", "+")
+    cleaned = cleaned.replace("{vbar}", r"\|" if in_table else "|")
+    return cleaned
 
 
 def extract_existing_admonitions(commands_section: str) -> dict[str, list[str]]:
@@ -270,8 +273,8 @@ def postprocess_pandoc_table(
     ]
 
     for cmd_raw, desc_raw in rows[1:]:
-        cmd_adoc = clean_inline_code_passthroughs(cmd_raw)
-        desc_adoc = clean_inline_code_passthroughs(desc_raw)
+        cmd_adoc = clean_pandoc_adoc_artifacts(cmd_raw, in_table=True)
+        desc_adoc = clean_pandoc_adoc_artifacts(desc_raw, in_table=True)
 
         if desc_adoc and not re.search(r"[.!?]$", desc_adoc):
             desc_adoc += "."
@@ -355,8 +358,8 @@ def convert_commands_md_to_adoc(
         if admonitions_gfm:
             for admon_md in admonitions_gfm:
                 prepared_md = rewrite_relative_md_links(admon_md, tag)
-                admon_adoc = clean_inline_code_passthroughs(
-                    run_pandoc_gfm_to_adoc(prepared_md).strip()
+                admon_adoc = clean_pandoc_adoc_artifacts(
+                    run_pandoc_gfm_to_adoc(prepared_md).strip(), in_table=False
                 )
                 out.append(admon_adoc)
                 out.append("")
