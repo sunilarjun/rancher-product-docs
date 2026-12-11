@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync the '== Commands' section of rancher-cli.adoc across all Rancher doc versions."""
+"""Sync the '== Commands' section of rancher-cli.adoc across supported Rancher doc versions."""
 
 import datetime
 import json
@@ -34,8 +34,8 @@ def parse_minor_version(version_str: str) -> tuple[int, int]:
     return int(match.group(1)), int(match.group(2))
 
 
-def resolve_doc_files(docs_version: str) -> list[Path]:
-    """Resolve either a single requested docs version or every version containing rancher-cli.adoc."""
+def resolve_doc_files(docs_version: str, min_docs_version: str) -> list[Path]:
+    """Resolve either a single requested docs version or all versions >= min_docs_version."""
     versions_root = Path("versions")
 
     if docs_version:
@@ -48,6 +48,7 @@ def resolve_doc_files(docs_version: str) -> list[Path]:
             )
         return [target]
 
+    min_tuple = parse_minor_version(min_docs_version)
     matched: list[tuple[tuple[int, int], Path]] = []
 
     for candidate in versions_root.glob(f"v*/{DOC_REL_PATH}"):
@@ -56,12 +57,13 @@ def resolve_doc_files(docs_version: str) -> list[Path]:
             ver_tuple = parse_minor_version(version_dir)
         except ValueError:
             continue
-        matched.append((ver_tuple, candidate))
+        if ver_tuple >= min_tuple:
+            matched.append((ver_tuple, candidate))
 
     matched.sort(key=lambda item: item[0])
     if not matched:
         raise RuntimeError(
-            f"No {DOC_REL_PATH} files found under {versions_root}/v*/."
+            f"No {DOC_REL_PATH} files found for versions >= {min_docs_version}."
         )
     return [path for _, path in matched]
 
@@ -396,9 +398,10 @@ def update_adoc_file(path: Path, new_tag: str, commands_md: str) -> tuple[bool, 
 def main() -> None:
     target_tag = os.environ.get("TARGET_TAG", "").strip()
     docs_version = os.environ.get("DOCS_VERSION", "").strip()
+    min_docs_version = os.environ.get("MIN_DOCS_VERSION", "v2.16").strip()
     include_pre = os.environ.get("INCLUDE_PRERELEASES", "true").lower() == "true"
 
-    doc_files = resolve_doc_files(docs_version)
+    doc_files = resolve_doc_files(docs_version, min_docs_version)
     release = resolve_release(target_tag, include_pre)
     new_tag = release["tag_name"]
     release_url = release["html_url"]

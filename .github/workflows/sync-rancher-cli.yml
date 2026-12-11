@@ -16,7 +16,7 @@ on:
         required: false
         type: string
       docs_version:
-        description: 'Optional Rancher docs minor version (e.g., v2.16). Leave blank for all versions containing rancher-cli.adoc.'
+        description: 'Optional Rancher docs minor version (e.g., v2.16). Leave blank for all versions v2.16 and above.'
         required: false
         type: string
       include_prereleases:
@@ -56,9 +56,10 @@ jobs:
           # [TEST ONLY] Revert fallback `'v0.1.0-beta.1'` back to `''` before upstream PR
           TARGET_TAG: ${{ inputs.tag || 'v0.1.0-beta.1' }}
           DOCS_VERSION: ${{ inputs.docs_version || '' }}
+          MIN_DOCS_VERSION: 'v2.16'
           INCLUDE_PRERELEASES: ${{ inputs.include_prereleases != false && 'true' || 'false' }}
         run: |
-          python3 scripts/sync-rancher-cli-commands.py
+          python3 scripts/sync_rancher_cli_commands.py
 
       - name: Create or update Pull Request
         if: steps.sync.outputs.updated == 'true'
