@@ -1,0 +1,65 @@
+name: Documentation Accessibility Check
+
+on:
+  pull_request:
+    paths:
+      - '**/*.adoc'
+      - 'scripts/check-a11y.sh'
+      - '.github/workflows/check-a11y.yml'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  pa11y-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies and Pa11y
+        run: |
+          npm ci
+          npm install --no-save pa11y
+
+      - name: Build Antora documentation
+        run: npx antora playbook-product-local.yml
+
+      - name: Run Pa11y on modified pages
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BUILD_DIR: build/site-product-local
+        run: bash scripts/check-a11y.sh
+
+      - name: Publish Step Summary
+        run: cat a11y-report.md >> $GITHUB_STEP_SUMMARY
+
+      - name: Post or update PR comment
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          MARKER="<!-- pa11y-a11y-report -->"
+          BODY=$(printf "%s\n%s" "$MARKER" "$(cat a11y-report.md)")
+
+          COMMENT_ID=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+            --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1)
+
+          if [ -n "$COMMENT_ID" ]; then
+            gh api "repos/${{ github.repository }}/issues/comments/${COMMENT_ID}" \
+              -X PATCH -f body="$BODY"
+          else
+            gh pr comment "$PR_NUMBER" --body "$BODY"
+          fi
